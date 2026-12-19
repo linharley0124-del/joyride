@@ -19,13 +19,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * and encodes them as JPEG frames for Gemini Live API realtimeInput.video streaming.
  */
 internal object SkydiveVideo {
-    const val FRAME_INTERVAL_MS = 1_000L
-    const val JPEG_QUALITY = 75
+    const val FRAME_INTERVAL_MS = 500L
+    const val JPEG_QUALITY = 85
 
     // Keep the same pixel budget in both orientations and even dimensions.
     fun captureSize(width: Int, height: Int): Pair<Int, Int> {
-        val longEdge = 270 * maxOf(width, height) / minOf(width, height) * 2
-        return if (width > height) longEdge to 540 else 540 to longEdge
+        val longEdge = 384 * maxOf(width, height) / minOf(width, height) * 2
+        return if (width > height) longEdge to 768 else 768 to longEdge
     }
 }
 
