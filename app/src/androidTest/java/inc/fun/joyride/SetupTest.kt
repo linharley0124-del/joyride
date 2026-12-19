@@ -24,8 +24,9 @@ import android.widget.TextView
 import android.widget.VideoView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import inc.`fun`.joyride.art.HomeView
+import inc.`fun`.joyride.art.ApiKeyView
 import inc.`fun`.joyride.art.GalaxyGuideView
+import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.SetupView
 import inc.`fun`.joyride.art.WelcomeView
 import inc.`fun`.joyride.art.dp
@@ -38,18 +39,17 @@ import org.junit.Test
 class SetupTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val setup = context.getSharedPreferences("setup", Context.MODE_PRIVATE)
-    private val account = context.getSharedPreferences("account", Context.MODE_PRIVATE)
+    private val gemini = context.getSharedPreferences("gemini_settings", Context.MODE_PRIVATE)
 
-    // Simulate only the presence of an account. No browser, network, access grant or projection.
-    private fun withSetup(welcomed: Boolean, signedIn: Boolean, finished: Boolean = false, body: () -> Unit) {
-        assumeFalse(account.contains("session"))
+    private fun withSetup(welcomed: Boolean, hasKey: Boolean, finished: Boolean = false, body: () -> Unit) {
+        assumeFalse(gemini.contains("api_key_enc"))
         val saved = setup.all
         try {
             setup.edit().putBoolean("welcomed", welcomed).putBoolean("finished", finished).commit()
-            if (signedIn) account.edit().putString("session", "test-only").commit()
+            if (hasKey) gemini.edit().putString("api_key_enc", "test-only").commit()
             body()
         } finally {
-            if (account.getString("session", null) == "test-only") account.edit().remove("session").commit()
+            if (gemini.getString("api_key_enc", null) == "test-only") gemini.edit().remove("api_key_enc").commit()
             val editor = setup.edit()
             for (key in listOf("welcomed", "finished", "widget_offer")) {
                 editor.remove(key)
@@ -93,12 +93,10 @@ class SetupTest {
                 return Rect(0, lastBaseline, view.width, view.height).also { offsetDescendantRectToMyCoords(view, it) }
             }
             val welcome = WelcomeView(context, false) {}
-            val signIn = SetupView(context, false, {}, {}, {}).apply { show("ChatGPT", "", "Sign in with ChatGPT") }
             val access = SetupView(context, true, {}, {}, {}).apply { show("Apps", "", "Enable app access", true) }
             val home = HomeView(context, {}, {}, {})
             val next = welcome.footer("Next")
             assertEquals(height - context.dp(24), next.bottom)
-            assertEquals(next, signIn.footer("Sign in with ChatGPT"))
             assertEquals(next, access.footer("Skip for now"))
             assertEquals(welcome.footer("Drag the blue dot to open the package").top,
                 home.footer(context.getString(R.string.home_credit)).top)
@@ -160,7 +158,7 @@ class SetupTest {
                 override fun startActivity(intent: Intent) { opened = intent }
             }
             val credit = HomeView(host, {}, {}, {}).descendants().filterIsInstance<TextView>()
-                .single { it.text.toString() == "An experiment by fun.inc\nNot affiliated with OpenAI" }
+                .single { it.text.toString() == "An experiment by fun.inc\nPowered by Google Gemini Live API" }
             val text = credit.text as Spanned
             val link = credit.urls.single()
             assertEquals("fun.inc", text.toString().substring(text.getSpanStart(link), text.getSpanEnd(link)))
@@ -171,7 +169,7 @@ class SetupTest {
         }
     }
 
-    @Test fun openingThePackageSurvivesRecreationAndRequiresSignIn() = withSetup(false, false) {
+    @Test fun openingThePackageSurvivesRecreationAndOpensGeminiKeySetup() = withSetup(false, false) {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { a ->
                 val pouch = a.controls().single { it.contentDescription == "Open the foil pouch to meet Joy" }
@@ -187,45 +185,15 @@ class SetupTest {
                 assertEquals(sentence.indexOf("really"), text.getSpanStart(glow))
                 assertEquals(sentence.length, text.getSpanEnd(glow))
                 a.button("Next").performClick()
-                // The sign-in page enters immediately instead of waiting for another GL animation.
-                assertTrue(a.button("Sign in with ChatGPT").isShown)
+                assertTrue(a.button("Save & Continue").isShown)
             }
-            scenario.awaitText("I'm powered by ChatGPT")
-            scenario.awaitText("While in use, Joyride shares microphone and screen input with ChatGPT.")
-            scenario.awaitText("Sign in with ChatGPT")
+            scenario.awaitText("I'm powered by Gemini Live")
             scenario.onActivity { a ->
-                val signIn = a.controls().filterIsInstance<SetupView>().single()
-                assertEquals(1, signIn.descendants().filterIsInstance<Button>().count { it.isShown })
+                val apiKey = a.controls().filterIsInstance<ApiKeyView>().single()
+                assertTrue(apiKey.descendants().filterIsInstance<EditText>().count() >= 1)
                 a.controls().single { it.contentDescription == "Back" }.performClick()
                 assertTrue(a.button("Next").isShown)
             }
-        }
-    }
-
-    @Test fun deniedSessionReplacesStartOnHomeAcrossRotation() = withSetup(true, true, true) {
-        // Session startup has already sent the activity to the background.
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { MainActivity.skydiveDenied() }
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            fun checkHome() = scenario.onActivity { activity ->
-                val home = activity.window.decorView.descendants().filterIsInstance<HomeView>().single()
-                val texts = home.descendants().filterIsInstance<TextView>().map { it.text.toString() }.toList()
-                assertTrue(context.getString(R.string.skydive_access_title) in texts)
-                val eligibility = home.descendants().filterIsInstance<TextView>().single {
-                    it.text.toString() == context.getString(R.string.skydive_access_detail)
-                }
-                assertTrue(eligibility.isShown)
-                assertTrue(eligibility.movementMethod is LinkMovementMethod)
-                assertEquals("https://openai.com/index/meet-skydive/", eligibility.urls.single().url)
-                assertTrue(context.getString(R.string.switch_account) in texts)
-                assertTrue("Join our Discord" in texts)
-                assertFalse("Back to home" in texts)
-                assertTrue(home.descendants().none { it is Button && it.text == "Start" && it.parent is View &&
-                    (it.parent as View).visibility == View.VISIBLE })
-            }
-            checkHome()
-            scenario.recreate()
-            checkHome()
-            assertEquals("test-only", account.getString("session", null))
         }
     }
 
@@ -271,7 +239,7 @@ class SetupTest {
                         .flatMap { it.descendants() }.filterIsInstance<ListView>().single { it.isShown }
                     val labels = (0 until list.count).map { (list.getItemAtPosition(it) as MenuItem).title }
                     assertEquals(listOf("Add Widget to Home", "Add to Quick Settings", "Replay setup",
-                        "Switch account or workspace", "Sign out"), labels)
+                        "Gemini API settings", "Clear API key"), labels)
                     val anchor = a.controls().single { it.contentDescription == "More options" }
                     val buttonPosition = IntArray(2).also(anchor::getLocationOnScreen)
                     val menuPosition = IntArray(2).also(list::getLocationOnScreen)
@@ -328,29 +296,6 @@ class SetupTest {
             assertFalse(widget.performClick())
             idle.reapply(context, widget)
             checkIdle()
-        }
-    }
-
-    @Test fun widgetRequestsOneCellAndUsesTheSameAccessGate() = withSetup(true, true, true) {
-        assumeFalse(SkydiveWindows.instance != null)
-        val provider = AppWidgetManager.getInstance(context).installedProviders
-            .single { it.provider.packageName == context.packageName }
-        assertEquals(context.getString(R.string.app_name), context.applicationInfo.loadLabel(context.packageManager).toString())
-        assertEquals("Start Joyride", provider.loadLabel(context.packageManager))
-        assertEquals("Start a voice session with Joy.", provider.loadDescription(context).toString())
-        assertEquals(1, provider.targetCellWidth)
-        assertEquals(1, provider.targetCellHeight)
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { a ->
-                val widget = StartWidget.views(a, live = true).apply(a, FrameLayout(a))
-                assertFalse(widget.performClick())
-                StartWidget.views(a).reapply(a, widget)
-                assertTrue(widget.performClick())
-            }
-            scenario.awaitText("Enable app access")
-            scenario.onActivity { it.button("Skip for now").performClick() }
-            scenario.recreate()
-            scenario.onActivity { assertTrue(it.button("Start").isEnabled) }
         }
     }
 }

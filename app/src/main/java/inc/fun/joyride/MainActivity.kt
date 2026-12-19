@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
 import android.view.*
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
@@ -25,24 +26,13 @@ import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
-import androidx.browser.auth.AuthTabIntent
-import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import inc.`fun`.joyride.skydive.SkydiveWindows
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
-import java.net.UnknownHostException
 
 class MainActivity : ComponentActivity() {
-    // Only the state-checked loopback request can authenticate the user.
-    private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
-        if (result.resultCode == AuthTabIntent.RESULT_CANCELED) cancelCallback?.invoke()
-    }
-    private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
-    private val login by lazy { ChatLogin(applicationContext) }
+    private enum class Page { WELCOME, API_KEY, ACCESS, HOME }
+    private val gemini by lazy { GeminiConfig(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = SkydiveForeground.active != null
     private val connected get() = SkydiveWindows.instance != null
@@ -59,10 +49,9 @@ class MainActivity : ComponentActivity() {
     private val current get() = pages.getChildAt(pages.childCount - 1)
     private lateinit var page: Page
     private var unwrapped = false
-    private var awaitingLogin = false
+    private var apiKeyError: String? = null
     private enum class AccessStep { INTRO, GUIDE, RETRY }
     private var accessStep = AccessStep.INTRO
-    private var accessDenied = false
     private var widgetStart = false
     private var offerWidget = false
     private var pendingStart = false
@@ -86,18 +75,17 @@ class MainActivity : ComponentActivity() {
         container.addView(pages, MATCH_PARENT, MATCH_PARENT)
         setContentView(container)
         unwrapped = state?.getBoolean("unwrapped") == true
-        awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
+        apiKeyError = state?.getString("apiKeyError")
         accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
         pendingStart = state?.getBoolean("pendingStart") == true
         controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
-        accessDenied = state?.getBoolean("accessDenied") == true
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
-        val saved = state?.getString("page")?.let(Page::valueOf)
+        val saved = state?.getString("page")?.let { runCatching { Page.valueOf(it) }.getOrNull() }
         show(when {
             live -> Page.HOME
             saved != null -> saved
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
-            !login.signedIn -> Page.SIGN_IN
+            !gemini.hasApiKey -> Page.API_KEY
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
@@ -107,9 +95,8 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(out)
         out.putString("page", page.name)
         out.putBoolean("unwrapped", (current as? WelcomeView)?.unwrapped ?: unwrapped)
-        out.putBoolean("awaitingLogin", awaitingLogin)
+        out.putString("apiKeyError", apiKeyError)
         out.putString("accessStep", accessStep.name)
-        out.putBoolean("accessDenied", accessDenied)
         out.putBoolean("widgetStart", widgetStart)
         out.putBoolean("pendingStart", pendingStart)
         out.putLong("controlsDeadline", controlsWait.deadline)
@@ -120,16 +107,16 @@ class MainActivity : ComponentActivity() {
         offerWidget = false
         page = next
         val intro = (current as? WelcomeView)?.takeIf {
-            next == Page.SIGN_IN && it.width > 0 && ValueAnimator.areAnimatorsEnabled()
+            next == Page.API_KEY && it.width > 0 && ValueAnimator.areAnimatorsEnabled()
         }
         if (intro == null) pages.removeAllViews()
         val screen = when (next) {
             Page.WELCOME -> WelcomeView(this, unwrapped) {
                 unwrapped = true
                 setup.edit().putBoolean("welcomed", true).apply()
-                show(Page.SIGN_IN)
+                show(Page.API_KEY)
             }
-            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn) {}
+            Page.API_KEY -> ApiKeyView(this, ::goBack, ::saveGeminiSetup)
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 if (live) SkydiveForeground.active?.end() else startVoice()
@@ -146,14 +133,17 @@ class MainActivity : ComponentActivity() {
         }
         container.scrollTo(0, 0)
         onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
-        if (next == Page.SIGN_IN || next == Page.ACCESS)
+        if (next == Page.API_KEY || next == Page.ACCESS)
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         refresh()
     }
 
     private fun goBack() {
         when (page) {
-            Page.SIGN_IN -> { unwrapped = true; show(Page.WELCOME) }
+            Page.API_KEY -> {
+                if (gemini.hasApiKey && setup.getBoolean("finished", false)) show(Page.HOME)
+                else { unwrapped = true; show(Page.WELCOME) }
+            }
             Page.ACCESS -> {
                 if (accessStep != AccessStep.INTRO && controlsEnabled) return finishSetup()
                 when (accessStep) {
@@ -162,44 +152,38 @@ class MainActivity : ComponentActivity() {
                         accessStep = AccessStep.INTRO
                         show(Page.ACCESS, rebuild = true)
                     }
-                    AccessStep.INTRO -> if (pendingStart) skip() else show(Page.SIGN_IN)
+                    AccessStep.INTRO -> if (pendingStart) skip() else show(Page.API_KEY)
                 }
             }
             else -> Unit
         }
     }
 
+    private fun saveGeminiSetup(rawKey: String, rawModel: String) {
+        val trimmed = rawKey.trim()
+        val keyOk = if (trimmed.isEmpty() && gemini.hasApiKey) true else gemini.saveApiKey(trimmed)
+        if (!keyOk) {
+            apiKeyError = getString(R.string.gemini_key_required)
+            refresh()
+            return
+        }
+        gemini.saveModel(rawModel)
+        apiKeyError = null
+        message = ""
+        if (setup.getBoolean("finished", false)) show(Page.HOME)
+        else show(Page.ACCESS)
+    }
+
     private fun refresh() {
-        if (page == Page.HOME && denialPending && !live) {
-            denialPending = false
-            accessDenied = true
-            widgetStart = false
+        if ((page == Page.ACCESS || page == Page.HOME) && !gemini.hasApiKey && !live) {
             pendingStart = false
             controlsWait.deadline = 0L
-            awaitingLogin = false
-            signInError = null
-            offerWidget = false
-        }
-        if (page == Page.SIGN_IN && awaitingLogin && login.signedIn) {
-            awaitingLogin = false
-            return show(Page.ACCESS)
-        }
-        if ((page == Page.ACCESS || page == Page.HOME) && !login.signedIn && !live) {
-            pendingStart = false
-            controlsWait.deadline = 0L
-            return show(Page.SIGN_IN)
+            return show(Page.API_KEY)
         }
         if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsEnabled) return finishSetup()
         when (val view = current) {
-            is SetupView -> if (page == Page.SIGN_IN) {
-                val title = "I'm powered by ChatGPT"
-                if (finishingLogin) view.show(title, getString(R.string.sharing_notice), "Finishing sign-in…", busy = true)
-                else if (signing) view.show(title, "Finish sign-in in your browser, then return here.",
-                    if (browserUrl == null) "Opening sign-in…" else "Continue sign-in", busy = browserUrl == null)
-                else view.show(title,
-                    signInError ?: getString(R.string.sharing_notice),
-                    if (login.signedIn) "Continue" else "Sign in with ChatGPT")
-            } else {
+            is ApiKeyView -> view.show(gemini.maskedApiKey(), gemini.model(), apiKeyError)
+            is SetupView -> {
                 val title = "I can use any app you ask me to"
                 val controls = getString(R.string.controls_name)
                 if (controlsEnabled) view.show(title, "You can turn off $controls in Accessibility at any time.", "Continue")
@@ -209,15 +193,7 @@ class MainActivity : ComponentActivity() {
                     "Enable app access", canSkip = true)
             }
             is HomeView -> {
-                if ((accessDenied || awaitingLogin) && !live) {
-                    if (signing || (accessDenied && (!awaitingLogin || signInError != null))) {
-                        return view.showAccount(signing, finishingLogin, browserUrl != null, signInError, ::signIn)
-                    }
-                    message = signInError.orEmpty()
-                    awaitingLogin = false
-                    accessDenied = false
-                }
-                if (controlsWait.deadline != 0L && visible.value === this) {
+                if (controlsWait.deadline != 0L && visible === this) {
                     main.removeCallbacks(reconnectTimeout)
                     when (controlsWait.advance(SystemClock.uptimeMillis(), connected, controlsEnabled)) {
                         ControlsWait.Result.ENABLE -> return show(Page.ACCESS)
@@ -230,7 +206,7 @@ class MainActivity : ComponentActivity() {
                         ControlsWait.Result.IDLE -> Unit
                     }
                 }
-                if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
+                if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
                 val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait) else message
@@ -247,83 +223,47 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openSignIn(uri: Uri): Boolean {
-        val browser = CustomTabsClient.getPackageName(this, null)
-        if (browser != null && CustomTabsClient.isAuthTabSupported(this, browser)) {
-            val tab = AuthTabIntent.Builder().build()
-            tab.intent.setPackage(browser)
-            try {
-                tab.launch(authTab, uri, ChatLogin.RETURN_SCHEME)
-                return true
-            } catch (_: ActivityNotFoundException) {
-                // The browser may have changed since the capability check.
-            }
+    private fun showGeminiSettingsDialog() {
+        val pad = dp(20)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(12), pad, 0)
         }
-        startActivity(Intent(Intent.ACTION_VIEW, uri))
-        return false
-    }
-
-    private fun signIn() {
-        val switching = page == Page.HOME
-        if (!switching && login.signedIn) return show(Page.ACCESS)
-        awaitingLogin = true
-        if (signing) {
-            try {
-                browserUrl?.let { openSignIn(it) }
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this, "A web browser is required.", Toast.LENGTH_LONG).show()
-            }
-            return
+        val keyInput = EditText(this).apply {
+            hint = gemini.maskedApiKey() ?: getString(R.string.gemini_key_hint)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
         }
-        signing = true
-        signInError = null
-        refresh()
-        val auth = login
-        val app = applicationContext
-        val service = Intent(app, SignInService::class.java)
-        fun finishCallback() {
-            if (cancelCallback == null) return
-            cancelCallback = null
-            browserUrl = null
-            app.stopService(service)
+        val modelInput = EditText(this).apply {
+            hint = getString(R.string.gemini_model_hint)
+            setText(gemini.model())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSingleLine = true
         }
-        loginScope.launch {
-            val failure = runCatching {
-                auth.login(switching = switching, openBrowser = { uri, cancel ->
-                    withContext(Dispatchers.Main) {
-                        val activity = awaitActivity()
-                        activity.startForegroundService(service)
-                        cancelCallback = cancel
-                        browserUrl = uri
-                        activity.openSignIn(uri)
-                    }
-                }, awaitReturn = {
-                    withContext(Dispatchers.Main) {
-                        finishCallback()
-                        finishingLogin = true
-                        visible.value?.refresh()
-                        awaitActivity()
-                        Unit
-                    }
-                })
-            }.exceptionOrNull()
-            withContext(Dispatchers.Main) {
-                finishCallback()
-                signing = false
-                finishingLogin = false
-                signInError = when (failure) {
-                    null -> null
-                    is ActivityNotFoundException -> "A web browser is required."
-                    is ChatLogin.Denied -> "Sign-in didn’t complete. Try again."
-                    is UnknownHostException -> "Couldn’t reach OpenAI. Check your connection and try again."
-                    is TimeoutCancellationException, is java.net.SocketTimeoutException -> "Sign-in timed out. Try again."
-                    is ChatLogin.ExchangeFailed -> "OpenAI couldn’t complete sign-in (HTTP ${failure.status}). Try again."
-                    else -> "Sign-in didn’t finish. Check your browser and try again."
+        layout.addView(TextView(this).apply { text = getString(R.string.gemini_key_hint) })
+        layout.addView(keyInput)
+        layout.addView(TextView(this).apply {
+            text = getString(R.string.gemini_model_hint)
+            setPadding(0, dp(12), 0, 0)
+        })
+        layout.addView(modelInput)
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.gemini_settings)
+            .setView(layout)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val rawKey = keyInput.text.toString().trim()
+                if (rawKey.isNotEmpty() && !gemini.saveApiKey(rawKey)) {
+                    Toast.makeText(this, R.string.gemini_key_required, Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
                 }
-                if (failure != null) android.util.Log.w("Joyride", "Sign-in failed: " + failure.javaClass.simpleName)
-                visible.value?.refresh()
+                gemini.saveModel(modelInput.text.toString())
+                message = ""
+                Toast.makeText(this, R.string.gemini_saved, Toast.LENGTH_SHORT).show()
+                refresh()
             }
-        }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun showAccessGuide() {
@@ -401,7 +341,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun options(anchor: View) {
-        if (live || pendingStart || signing || popup != null) return
+        if (live || pendingStart || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
         options.menu.add(R.string.add_widget).setOnMenuItemClickListener {
             addWidget()
@@ -418,17 +358,16 @@ class MainActivity : ComponentActivity() {
                 true
             }
         }
-        if (!accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
-            signIn()
+        options.menu.add(R.string.gemini_settings).setOnMenuItemClickListener {
+            showGeminiSettingsDialog()
             true
         }
-        options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
-            accessDenied = false
-            awaitingLogin = false
-            login.signOut()
+        options.menu.add(R.string.clear_api_key).setOnMenuItemClickListener {
+            gemini.clearApiKey()
             setup.edit().remove("finished").apply()
+            apiKeyError = null
             message = ""
-            show(Page.SIGN_IN)
+            show(Page.API_KEY)
             true
         }
         options.setOnDismissListener { popup = null }
@@ -437,10 +376,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVoice() {
-        if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
+        if (page != Page.HOME || live || pendingStart) return
         offerWidget = false
         message = ""
-        if (!login.signedIn) return show(Page.SIGN_IN)
+        if (!gemini.hasApiKey) return show(Page.API_KEY)
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
@@ -477,7 +416,7 @@ class MainActivity : ComponentActivity() {
         super.onActivityResult(code, result, data)
         if (code != SCREEN || !pendingStart) return
         pendingStart = false
-        if (result == RESULT_OK && data != null && login.signedIn && !live) {
+        if (result == RESULT_OK && data != null && gemini.hasApiKey && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
             else startForegroundService(Intent(this, SkydiveForeground::class.java)
                 .putExtra("projection", data).putExtra("task", ""))
@@ -496,7 +435,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        visible.value = this
+        visible = this
         refresh()
         if (widgetStart) {
             widgetStart = false
@@ -511,7 +450,7 @@ class MainActivity : ComponentActivity() {
         main.removeCallbacks(reconnectTimeout)
         popup?.dismiss()
         offerWidget = false
-        visible.compareAndSet(this, null)
+        if (visible === this) visible = null
         super.onPause()
     }
 
@@ -528,27 +467,12 @@ class MainActivity : ComponentActivity() {
 
         private const val MICROPHONE = 1
         private const val SCREEN = 2
-        private val visible = MutableStateFlow<MainActivity?>(null)
-        private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
-        private const val RETURN_TIMEOUT_MS = 180_000L
-        private suspend fun awaitActivity() = withTimeout(RETURN_TIMEOUT_MS) { visible.filterNotNull().first() }
-
-        private var finishingLogin = false
-        private var signing = false
-        private var browserUrl: Uri? = null
-        private var cancelCallback: (() -> Unit)? = null
-        private var signInError: String? = null
+        private var visible: MainActivity? = null
         private var message = ""
-        private var denialPending = false
-
-        internal fun skydiveDenied() {
-            denialPending = true
-            update("")
-        }
 
         fun update(text: String? = null) {
             if (text != null) message = text
-            visible.value?.refresh()
+            visible?.refresh()
         }
     }
 }

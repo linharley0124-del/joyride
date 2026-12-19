@@ -1,16 +1,21 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name" translatable="false">Joyride</string>
-    <string name="skydive_access_title">Skydive isn\'t available on your account</string>
-    <string name="skydive_access_detail">Skydive is available with ChatGPT Pro in supported regions outside the EU, Switzerland and the UK. <a href="https://openai.com/index/meet-skydive/">Learn&#160;more</a></string>
-    <string name="switch_account">Switch account or workspace</string>
+    <string name="gemini_setup_title">I\'m powered by Gemini Live</string>
+    <string name="gemini_key_hint">Enter Gemini API Key</string>
+    <string name="gemini_model_hint">Model (optional)</string>
+    <string name="gemini_key_save">Save &amp; Continue</string>
+    <string name="gemini_key_required">Enter a valid Gemini API key to continue.</string>
+    <string name="gemini_key_link">Get an API key at <a href="https://aistudio.google.com/apikey">Google&#160;AI&#160;Studio</a></string>
+    <string name="gemini_settings">Gemini API settings</string>
+    <string name="gemini_saved">Gemini API settings saved.</string>
+    <string name="clear_api_key">Clear API key</string>
     <string name="controls_name">Joyride Controls</string>
     <string name="controls_wait">Connecting to Joyride Controls…</string>
     <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
-    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
+    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nPowered by Google Gemini Live API</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
-    <string name="sign_out">Sign out</string>
     <string name="widget_name">Start Joyride</string>
     <string name="widget_description">Start a voice session with Joy.</string>
     <string name="add_widget">Add Widget to Home</string>
@@ -28,7 +33,7 @@
     <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
-    <string name="sharing_notice">While in use, Joyride shares microphone and screen input with ChatGPT.</string>
+    <string name="sharing_notice">While in use, Joyride shares microphone and screen input with Google Gemini.</string>
     <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
     <string name="access_help_title">Did Android block Joyride?</string>
     <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
@@ -40,9 +45,5 @@
     <string name="start_voice">Start Joyride with voice</string>
     <string name="stop_session">Stop Joyride</string>
     <string name="session_active">Joyride is active</string>
-    <string name="sign_in_channel">Sign-in</string>
-    <string name="signing_in">Signing in to ChatGPT…</string>
-    <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
-    <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
     <string name="pill_timeout">Max session length hit</string>
 </resources>

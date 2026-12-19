@@ -1,9 +1,12 @@
 package inc.`fun`.joyride.skydive
 
-import org.junit.Assert.*
-import org.junit.Test
-import java.nio.ByteBuffer
+import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
 
 class ProtocolTest {
     @Test fun rotationPreservesCaptureBudgetAndEvenDimensions() {
@@ -12,58 +15,101 @@ class ProtocolTest {
         assertEquals(540 to 540, SkydiveVideo.captureSize(1080, 1080))
     }
 
-    @Test fun accessDenialIsSeparateFromLoginAndTransportErrors() {
-        fun denied(code: Int, detail: String = "") =
-            SkydiveSignaling.Status(code, detail.byteInputStream()).accessDenied()
-        assertTrue(denied(403))
-        assertTrue(denied(400, "skydive_not_enabled"))
-        assertTrue(denied(400, "Your account does not have access"))
-        assertTrue(denied(400, "You don't have access to Skydive"))
-        assertFalse(denied(401))
-        assertFalse(denied(429))
-        assertFalse(denied(400, "invalid access token"))
-        assertFalse(denied(400, "unsupported platform"))
+    @Test fun setupMessageDeclaresModelAudioAndAccessibilityTools() {
+        val setup = JSONObject(
+            GeminiLiveProtocol.setupMessage("models/gemini-2.5-flash-native-audio-preview-12-2025", true, 540, 1212)
+        ).getJSONObject("setup")
+        assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", setup.getString("model"))
+        val modalities = setup.getJSONObject("generationConfig").getJSONArray("responseModalities")
+        assertEquals("AUDIO", modalities.getString(0))
+        val declarations = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
+        val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }.toSet()
+        assertTrue(setOf("click", "drag", "scroll", "type_text", "press_key", "skydive_cursor", "skydive_label", "skydive_ink", "stop_session").all { it in names })
     }
 
-    @Test fun timing() {
-        val prefix = byteArrayOf(0,0,0,1,103,12,0,0,1,104,4)
-        val slice = byteArrayOf(0,0,0,1,101,99,11)
-        val input = ByteBuffer.wrap(prefix + slice)
-        val sample = SkydiveFrames.timedSample(input, 3_950_123_456_789, 0L)
-        val bytes = ByteArray(sample.remaining()).also { sample.get(it) }
-        assertArrayEquals(prefix + byteArrayOf(0,0,0,1,6,5,40), bytes.copyOf(prefix.size+7))
-        assertArrayEquals(slice, bytes.takeLast(slice.size).toByteArray())
-        assertEquals(0, input.position())
-        val time = ByteBuffer.wrap(bytes, prefix.size + 5 + 18, 8)
-        assertEquals(3950123456L, time.int.toLong() and 0xffffffffL)
-        assertEquals(789L, ((time.int.toLong() and 0xffffffffL) * 1000) shr 32)
+    @Test fun realtimeInputUsesDedicatedAudioAndVideoFields() {
+        val pcm = byteArrayOf(1, 2, 3, 4)
+        val audio = JSONObject(GeminiLiveProtocol.audioInputMessage(pcm))
+            .getJSONObject("realtimeInput").getJSONObject("audio")
+        assertEquals("audio/pcm;rate=16000", audio.getString("mimeType"))
+        assertArrayEquals(pcm, Base64.getDecoder().decode(audio.getString("data")))
+
+        val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())
+        val video = JSONObject(GeminiLiveProtocol.videoInputMessage(jpeg))
+            .getJSONObject("realtimeInput").getJSONObject("video")
+        assertEquals("image/jpeg", video.getString("mimeType"))
+        assertArrayEquals(jpeg, Base64.getDecoder().decode(video.getString("data")))
     }
-    @Test fun reusedBufferExposesOnlyThisFrame() {
-        val storage = ByteBuffer.allocateDirect(4096)
-        val prefix = byteArrayOf(0, 0, 1, 101)
-        val large = ByteBuffer.wrap(prefix + ByteArray(1200) { 49 })
-        SkydiveFrames.timedSample(large, 1050, 18, storage)
-        val input = ByteBuffer.wrap(prefix + byteArrayOf(21, 7))
-        val fresh = SkydiveFrames.timedSample(input, 2000, 0)
-        val reused = SkydiveFrames.timedSample(input, 2000, 0, storage)
-        assertEquals(fresh, reused)
-        assertTrue(reused.isDirect)
-        assertEquals(fresh.remaining(), reused.capacity())
+
+    @Test fun parsesSetupAudioInterruptAndToolCalls() {
+        assertEquals(
+            listOf(GeminiLiveProtocol.ServerEvent.SetupComplete),
+            GeminiLiveProtocol.parseServerMessage("""{"setupComplete":{}}""")
+        )
+
+        val pcm = byteArrayOf(10, 20, 30, 40)
+        val encoded = Base64.getEncoder().encodeToString(pcm)
+        val mediaEvents = GeminiLiveProtocol.parseServerMessage(
+            """{"serverContent":{"interrupted":true,"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"$encoded"}}]}}}"""
+        )
+        assertTrue(mediaEvents.any { it is GeminiLiveProtocol.ServerEvent.Interrupted })
+        val audio = mediaEvents.filterIsInstance<GeminiLiveProtocol.ServerEvent.AudioChunk>().single()
+        assertArrayEquals(pcm, audio.pcm24k)
+
+        val toolEvents = GeminiLiveProtocol.parseServerMessage(
+            """{"toolCall":{"functionCalls":[{"id":"call-1","name":"click","args":{"x":120,"y":340}}]}}"""
+        )
+        val calls = toolEvents.filterIsInstance<GeminiLiveProtocol.ServerEvent.ToolCalls>().single().calls
+        assertEquals(1, calls.size)
+        assertEquals("call-1", calls[0].id)
+        assertEquals("click", calls[0].name)
+        assertEquals(120, calls[0].args.getInt("x"))
     }
-    @Test fun signaling() {
-        val offer = SkydiveSignaling.offer("sdp")
-        assertEquals("skydive", offer.getJSONObject("session").getString("type"))
-        assertEquals(0, offer.getJSONObject("transport").getInt("dcid"))
-        val ink = SkydiveSignaling.offer("sdp", SkydiveSignaling.Platform.MACOS_EVALUATION, true)
-        fun drawing(o: JSONObject) = o.getJSONObject("session").getJSONObject("computer")
-            .getJSONObject("drawing").getJSONArray("supported")
-        assertEquals(0, drawing(offer).length())
-        assertEquals(2, drawing(ink).length())
-        assertEquals("ink", drawing(ink).getString(0))
-        assertEquals("annotations.clear", drawing(ink).getString(1))
-        val answer = JSONObject("""{"session":{"id":"a"},"transport":{"type":"webrtc","sdp":"v=0"}}""")
-        assertEquals("a", SkydiveSignaling.parse(answer).id())
-        answer.getJSONObject("transport").put("dcid", 1)
-        assertThrows(java.io.IOException::class.java) { SkydiveSignaling.parse(answer) }
+
+    @Test fun translatesToolCallsToAccessibilityDispatchFormat() {
+        val click = GeminiLiveProtocol.translateToolCall(
+            GeminiLiveProtocol.FunctionCall("c1", "click", JSONObject().put("x", 100.0).put("y", 200.0)),
+            inputWindow = 7L, width = 540, height = 1212
+        ) as GeminiLiveProtocol.ToolAction.Dispatch
+        assertEquals("click", click.method)
+        assertEquals(100, click.params.getInt("x"))
+        assertEquals(200, click.params.getInt("y"))
+        assertEquals("left", click.params.getString("mouse_button"))
+        assertEquals(7L, click.params.getLong("input_window"))
+
+        val scroll = GeminiLiveProtocol.translateToolCall(
+            GeminiLiveProtocol.FunctionCall("c2", "scroll", JSONObject().put("dx", 0).put("dy", -300)),
+            inputWindow = 7L, width = 540, height = 1212
+        ) as GeminiLiveProtocol.ToolAction.Dispatch
+        assertEquals("drag", scroll.method)
+        assertEquals(scroll.params.getInt("from_y") - 300, scroll.params.getInt("to_y"))
+
+        val ink = GeminiLiveProtocol.translateToolCall(
+            GeminiLiveProtocol.FunctionCall(
+                "c3",
+                "skydive_ink",
+                JSONObject().put("xy", JSONArray().put(10).put(20).put(50).put(60)).put("color", "red")
+            ),
+            inputWindow = 7L, width = 540, height = 1212
+        ) as GeminiLiveProtocol.ToolAction.Dispatch
+        assertEquals("skydive_ink", ink.method)
+        assertEquals("red", ink.params.getString("color"))
+
+        val outOfBounds = GeminiLiveProtocol.translateToolCall(
+            GeminiLiveProtocol.FunctionCall("c4", "click", JSONObject().put("x", 999).put("y", 10)),
+            inputWindow = 7L, width = 540, height = 1212
+        )
+        assertTrue(outOfBounds is GeminiLiveProtocol.ToolAction.Invalid)
+    }
+
+    @Test fun formatsToolResponseWithMatchingIdAndName() {
+        val response = JSONObject(
+            GeminiLiveProtocol.toolResponseMessage(
+                listOf(GeminiLiveProtocol.ToolResult("call-9", "press_key", "succeeded"))
+            )
+        ).getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0)
+        assertEquals("call-9", response.getString("id"))
+        assertEquals("press_key", response.getString("name"))
+        assertEquals("succeeded", response.getJSONObject("response").getString("status"))
     }
 }
