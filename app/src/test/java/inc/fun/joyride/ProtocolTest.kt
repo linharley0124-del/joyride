@@ -10,9 +10,9 @@ import java.util.Base64
 
 class ProtocolTest {
     @Test fun rotationPreservesCaptureBudgetAndEvenDimensions() {
-        assertEquals(540 to 1212, SkydiveVideo.captureSize(1080, 2426))
-        assertEquals(1212 to 540, SkydiveVideo.captureSize(2426, 1080))
-        assertEquals(540 to 540, SkydiveVideo.captureSize(1080, 1080))
+        assertEquals(768 to 1724, SkydiveVideo.captureSize(1080, 2426))
+        assertEquals(1724 to 768, SkydiveVideo.captureSize(2426, 1080))
+        assertEquals(768 to 768, SkydiveVideo.captureSize(1080, 1080))
     }
 
     @Test fun setupMessageDeclaresModelAudioAndAccessibilityTools() {
