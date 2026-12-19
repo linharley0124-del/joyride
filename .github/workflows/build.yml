@@ -22,8 +22,10 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_BIN=$(dirname "$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | head -n 1)")
+          echo "$SDK_BIN" >> "$GITHUB_PATH"
       - name: Accept Android SDK licenses and install SDK components
         run: |
           yes | sdkmanager --licenses > /dev/null || true
