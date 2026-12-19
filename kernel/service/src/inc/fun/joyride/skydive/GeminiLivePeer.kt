@@ -82,7 +82,7 @@ internal class GeminiLivePeer(
                     webSocket.close(1000, "Closed")
                     return
                 }
-                val setup = GeminiLiveProtocol.setupMessage(model, voice, size.first, size.second)
+                val setup = GeminiLiveProtocol.setupMessage(model, voice, 1000, 1000)
                 if (!webSocket.send(setup)) {
                     finish("Failed to send Gemini setup")
                 }
@@ -227,7 +227,7 @@ internal class GeminiLivePeer(
                     results.add(GeminiLiveProtocol.ToolResult(call.id, call.name, "skipped", "Cancelled"))
                     continue
                 }
-                when (val action = GeminiLiveProtocol.translateToolCall(call, owner.generation, frameWidth, frameHeight)) {
+                when (val action = GeminiLiveProtocol.translateToolCall(call, owner.generation, 1000, 1000)) {
                     is GeminiLiveProtocol.ToolAction.StopSession -> {
                         results.add(GeminiLiveProtocol.ToolResult(call.id, call.name, "succeeded"))
                         stopReason = action.reason

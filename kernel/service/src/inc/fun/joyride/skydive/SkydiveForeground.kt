@@ -171,7 +171,7 @@ class SkydiveForeground : android.app.Service() {
                     }
                     else -> SkydiveEditor.apply(ax, window, p, null)
                 })
-                else -> gesture!!.apply(method, p, w, h, done)
+                else -> gesture!!.apply(method, p, 1000, 1000, done)
             }
         } catch (_: Exception) { done(false) }
     }
